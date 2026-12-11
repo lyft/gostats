@@ -73,3 +73,20 @@ func TestHttpHandler_ServeHTTP(t *testing.T) {
 	sink.AssertCounterEquals(t, "200", 1)
 	sink.AssertCounterEquals(t, "404", 1)
 }
+
+// A handler that calls Flush() without writing first (e.g. to start an
+// event stream) implicitly sends a 200, which must be counted.
+func TestHttpHandler_FlushBeforeWrite(t *testing.T) {
+	sink := mock.NewSink()
+	store := NewStore(sink, false)
+
+	h := NewStatHandler(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+	}))
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	store.Flush()
+
+	sink.AssertCounterEquals(t, "200", 1)
+}
