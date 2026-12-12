@@ -11,7 +11,14 @@ func (h *httpHandler) wrapResponse(w http.ResponseWriter) http.ResponseWriter {
 		handler:        h,
 	}
 
-	flusher, canFlush := w.(http.Flusher)
+	f, canFlush := w.(http.Flusher)
+	// Flush sends an implicit 200 if nothing has been written yet.
+	flusher := flusherFunc(func() {
+		if !rw.headerWritten {
+			rw.WriteHeader(http.StatusOK)
+		}
+		f.Flush()
+	})
 	hijacker, canHijack := w.(http.Hijacker)
 	pusher, canPush := w.(http.Pusher)
 
@@ -114,3 +121,7 @@ func (h *httpHandler) wrapResponse(w http.ResponseWriter) http.ResponseWriter {
 
 	return rw
 }
+
+type flusherFunc func()
+
+func (f flusherFunc) Flush() { f() }
