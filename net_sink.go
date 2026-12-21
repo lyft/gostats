@@ -197,15 +197,14 @@ func (s *netSink) handleFlushErrorSize(err error, dropped int) {
 		s.log.Errorf("dropped %d bytes: %s", s.droppedBytes+d, err)
 	}
 	s.droppedBytes += d
-
-	s.bufWriter.Reset(&sinkWriter{
-		outc: s.outc,
-	})
 }
 
 // s.mu should be held
 func (s *netSink) handleFlushError(err error) {
 	s.handleFlushErrorSize(err, s.bufWriter.Buffered())
+	// Only a failed flush poisons bufWriter. A failed retry belongs to
+	// an older batch and must not discard metrics buffered since then.
+	s.bufWriter.Reset(&sinkWriter{outc: s.outc})
 }
 
 func (s *netSink) writeBuffer(b *buffer) {
