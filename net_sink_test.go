@@ -2,6 +2,7 @@ package stats
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -876,5 +877,60 @@ func BenchmarkFlushTimer(b *testing.B) {
 	}
 	for i := 0; i < b.N; i++ {
 		sink.FlushTimer("TestTImer.___f=i.__tag1=v1", float64(i)/3)
+	}
+}
+
+func TestNetSink_RetryFailurePreservesBufferedMetrics(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	peer.Close() // The retry on this connection will fail.
+	s := &netSink{conn: conn, outc: make(chan *bytes.Buffer, 1), log: discardLogger()}
+	s.bufWriter = bufio.NewWriter(&sinkWriter{outc: s.outc})
+	s.FlushCounter("new", 2)
+
+	retry := bytes.NewBufferString("old:1|c\n")
+	err := s.writeToConn(retry)
+	if err == nil {
+		t.Fatal("expected a write error on the closed pipe")
+	}
+	s.handleFlushErrorSize(err, retry.Len())
+	if s.droppedBytes != uint64(retry.Len()) {
+		t.Fatalf("dropped %d bytes, want %d", s.droppedBytes, retry.Len())
+	}
+	if err := s.flush(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case buf := <-s.outc:
+		defer putBuffer(buf)
+		if got := buf.String(); got != "new:2|c\n" {
+			t.Fatalf("unexpected payload %q", got)
+		}
+	default:
+		t.Fatal("failed retry discarded the next batch")
+	}
+}
+
+func TestNetSink_FlushRecoversAfterQueueFull(t *testing.T) {
+	s := &netSink{outc: make(chan *bytes.Buffer, 1), log: discardLogger()}
+	s.bufWriter = bufio.NewWriter(&sinkWriter{outc: s.outc})
+	s.outc <- new(bytes.Buffer)
+	s.FlushCounter("old", 1)
+	if err := s.flush(); err == nil {
+		t.Fatal("expected a full queue error")
+	}
+	<-s.outc
+	s.FlushCounter("new", 2)
+	if err := s.flush(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case buf := <-s.outc:
+		defer putBuffer(buf)
+		if got := buf.String(); got != "new:2|c\n" {
+			t.Fatalf("unexpected payload %q", got)
+		}
+	default:
+		t.Fatal("writer did not recover after queue drained")
 	}
 }
